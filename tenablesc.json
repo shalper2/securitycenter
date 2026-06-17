@@ -1649,6 +1649,109 @@
             "versions": "EQ(*)"
         },
         {
+            "action": "upload scan",
+            "description": "Upload a scan result file from the vault to Tenable.sc and import it into a repository",
+            "type": "generic",
+            "identifier": "upload_scan",
+            "read_only": false,
+            "parameters": {
+                "vault_id": {
+                    "description": "Vault ID of the scan file to upload (e.g. from Tenable.io 'download changed scans')",
+                    "data_type": "string",
+                    "required": true,
+                    "primary": true,
+                    "contains": ["vault id"],
+                    "order": 0
+                },
+                "repository_id": {
+                    "description": "Repository ID to import the scan into",
+                    "data_type": "numeric",
+                    "required": true,
+                    "primary": true,
+                    "contains": ["tenablesc repository id"],
+                    "default": "1",
+                    "order": 1
+                }
+            },
+            "render": {
+                "width": 12, 
+                "title": "Upload Scan", 
+                "type": "table", 
+                "height": 5
+            },
+            "output": [
+                {
+                    "data_path": "action_result.status", 
+                    "data_type": "string", 
+                    "example_values": [
+                        "success", 
+                        "failed"
+                    ]
+                },
+                {
+                    "data_path": "action_result.parameter.vault_id", 
+                    "data_type": "string", 
+                    "contains": ["vault id"], 
+                    "example_values": ["ba6f4f1a2e0a3b9c8d7e6f5a4b3c2d1e0f9a8b7c"]
+                },
+                {
+                    "data_path": "action_result.parameter.repository_id", 
+                    "data_type": "numeric", 
+                    "contains": ["tenablesc repository id"], 
+                    "example_values": [1]
+                },
+                {
+                    "data_path": "action_result.data.*.scanResult.id", 
+                    "data_type": "string", 
+                    "column_name": "Scan Result ID", 
+                    "column_order": 0, 
+                    "contains": ["tenablesc scan result id"], 
+                    "example_values": ["1"]
+                },
+                {
+                    "data_path": "action_result.data.*.scanResult.name", 
+                    "data_type": "string", 
+                    "column_name": "Scan Name", 
+                    "column_order": 1, 
+                    "example_values": ["Imported Scan"]
+                },
+                {
+                    "data_path": "action_result.data.*.scanResult.status", 
+                    "data_type": "string", 
+                    "column_name": "Status", 
+                    "column_order": 2, 
+                    "example_values": ["Completed"]
+                },
+                {
+                    "data_path": "action_result.summary.uploaded_filename", 
+                    "data_type": "string", 
+                    "example_values": ["abc123.nessus"]
+                },
+                {
+                    "data_path": "action_result.summary.repository_id", 
+                    "data_type": "numeric", 
+                    "contains": ["tenablesc repository id"], 
+                    "example_values": [1]
+                },
+                {
+                    "data_path": "action_result.message", 
+                    "data_type": "string", 
+                    "example_values": ["Successfully uploaded and imported scan"]
+                },
+                {
+                    "data_path": "summary.total_objects", 
+                    "data_type": "numeric", 
+                    "example_values": [1]
+                },
+                {
+                    "data_path": "summary.total_objects_successful", 
+                    "data_type": "numeric", 
+                    "example_values": [1]
+                }
+            ],
+            "versions": "EQ(*)"
+        },
+        {
             "action": "update group",
             "description": "Update existing group with provided fields",
             "verbose": "View Tenable.sc API docs for available fields to update.",

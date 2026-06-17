@@ -18,16 +18,17 @@ import datetime
 import json
 import sys
 import time
+import os
 
-import phantom.app as phantom
-import phantom.utils as ph_utils
-import requests
-from bs4 import BeautifulSoup
 from phantom.action_result import ActionResult
 from phantom.base_connector import BaseConnector
+import phantom.app as phantom
+import phantom.utils as ph_utils
+import phantom.rules as phantom_rules
+import requests
+from bs4 import BeautifulSoup
 
 from tenablesc_consts import *
-
 
 class SecurityCenterConnector(BaseConnector):
     ACTION_ID_TEST_ASSET_CONNECTIVITY = "test_asset_connectivity"
@@ -36,6 +37,7 @@ class SecurityCenterConnector(BaseConnector):
     ACTION_ID_GET_IP_VULNERABILITIES = "list_vulnerabilities"
     ACTION_ID_UPDATE_ASSET = "update_asset"
     ACTION_ID_UPDATE_GROUP = "update_group"
+    ACTION_ID_UPLOAD_SCAN = "upload_scan"
     ACTION_ID_LIST_REPOSITORY = "list_repositories"
     ACTION_ID_LIST_CREDENTIAL = "list_credentials"
     ACTION_ID_LIST_SCANS = "list_scans"
@@ -329,6 +331,59 @@ class SecurityCenterConnector(BaseConnector):
         )
 
         return action_result.set_status(phantom.APP_ERROR, message), None
+
+    def _make_rest_call_upload(self, endpoint, action_result, file_path):
+        """_make_rest_call_upload
+        Custom rest call handler which supports multipart file upload 
+        and reuses the authenticated self._session. This is necessary for 
+        uploading scans.
+        """
+        url = f"{self._rest_url}/rest{endpoint}"
+
+        error_msg = None
+        for retry in range(1, self._retry_count + 1):
+            if retry > 1:
+                self.save_progress("Failed.")
+                self.save_progress(f"Waiting for {self._retry_wait} seconds until retry")
+                time.sleep(self._retry_wait)
+
+            self.save_progress(f"Uploading file...; try #{retry}")
+            r = None
+            try:
+                with open(file_path, "rb") as f:
+                    files = {"Filedata": (os.path.basename(file_path), f)}
+                    r = self._session.post(
+                        url,
+                        files=files,
+                        headers={"Content-type": None},
+                        verify=self._verify,
+                        timeout=300,
+                    )
+                self.save_progress("Request Completed")
+            except requests.exceptions.InvalidSchema:
+                return action_result.set_status(
+                    phantom.APP_ERROR,
+                    f"Error Connecting to server. No Connection adapter were found for {url}",
+                ), None
+            except requests.exceptions.InvalidURL:
+                return action_result.set_status(
+                    phantom.APP_ERROR, f"Error connecting to server. Invalid url {url}"
+                ), None
+            except Exception as e:
+                error_msg = f"Error: connection error with server; {self._get_error_msg_from_exception(e)}"
+                self.save_progress(error_msg)
+                continue
+
+            if r is None:
+                error_msg = "Error: no response from server"
+                self.save_progress(error_msg)
+                continue
+
+            return self._process_response(r, action_result)
+
+        self.save_progress(f"Error: Failed to upload file; {error_msg}")
+        return action_result.set_status(phantom.APP_ERROR, f"REST API to server failed: {error_msg}"), None
+
 
     def _make_rest_call(self, endpoint, action_result, params={}, json={}, method="get"):
         url = f"{self._rest_url}/rest{endpoint}"
@@ -694,6 +749,66 @@ class SecurityCenterConnector(BaseConnector):
 
         return action_result.set_status(phantom.APP_SUCCESS, "Successfully created new asset.")
 
+    def _upload_scan(self, param):
+        """_upload_scan
+        Upload a scan to SC. This function requires wiring to the tenableio block "download_scans".
+        The primary reason for this is that a scan must be properly vaulted and that vault_id
+        is only valid for a single playbook run session. 
+        """
+        action_result = self.add_action_result(ActionResult(dict(param)))
+
+        vault_id = param[VAULT_ID]
+
+        ret_val, repository_id = self._validate_integer(action_result, param[REPOSITORY_ID], "repository_id")
+        if phantom.is_fail(ret_val):
+            return action_result.get_status()
+
+        try:
+            success, message, file_info = phantom_rules.vault_info(vault_id=vault_id)
+            file_info = list(file_info)
+            if not success or not file_info:
+                return action_result.set_status(
+                    phantom.APP_ERROR, TENABLE_ERR_VAULT_FILE_NOT_FOUND.format(vault_id=vault_id)
+                )
+            file_path = file_info[0]["path"]
+        except Exception as e:
+            self._dump_error_log(e)
+            return action_result.set_status(
+                phantom.APP_ERROR, TENABLE_ERR_VAULT_FILE_NOT_FOUND.format(vault_id=vault_id)
+            )
+
+        if not os.path.isfile(file_path):
+            return action_result.set_status(
+                phantom.APP_ERROR, TENABLE_ERR_VAULT_FILE_NOT_FOUND.format(vault_id=vault_id)
+            )
+
+        # 1. Upload the file -> Tenable.sc returns a server-side filename.
+        ret_val, resp_json = self._make_rest_call_upload("/file/upload", action_result, file_path)
+        if phantom.is_fail(ret_val):
+            return action_result.get_status()
+
+        uploaded_filename = resp_json.get("response", {}).get("filename")
+        if not uploaded_filename:
+            return action_result.set_status(
+                phantom.APP_ERROR, "Upload succeeded but no filename returned by server"
+            )
+
+        # 2. Import the uploaded file into the repository.
+        import_data = {
+            "uploadedFilePath": uploaded_filename,
+            "repository": {"id": repository_id},
+        }
+        ret_val, resp_json = self._make_rest_call(
+            "/scanResult/import", action_result, json=import_data, method="post"
+        )
+        if phantom.is_fail(ret_val):
+            return action_result.get_status()
+
+        action_result.add_data(resp_json.get("response", {}))
+        action_result.update_summary({"uploaded_filename": uploaded_filename, "repository_id": repository_id})
+
+        return action_result.set_status(phantom.APP_SUCCESS, "Successfully uploaded and imported scan")
+
     def _update_group(self, param):
         """
         Update group with provided name and fields. Returns error if the group doesn't exist.
@@ -819,6 +934,8 @@ class SecurityCenterConnector(BaseConnector):
             ret_val = self._scan_information(param)
         elif action_id == self.ACTION_ID_TEST_ASSET_CONNECTIVITY:
             ret_val = self._test_connectivity()
+        elif action_id == self.ACTION_ID_UPLOAD_SCAN:
+            ret_val = self._upload_scan(param)
 
         return ret_val
 
